@@ -2,7 +2,9 @@ package auth
 
 import (
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,4 +43,20 @@ func TestRefreshTokenRoundtrip(t *testing.T) {
 	assert.Equal(t, userID.String(), claims.Subject)
 	assert.Equal(t, jti, claims.JTI)
 	assert.Equal(t, "refresh", claims.Type)
+}
+
+func TestParseRejectsOtherSigningMethods(t *testing.T) {
+	const secret = "test-secret-must-be-at-least-32-characters-long"
+	expires := jwt.NewNumericDate(time.Now().Add(time.Minute))
+	registered := jwt.RegisteredClaims{Subject: uuid.NewString(), ExpiresAt: expires}
+
+	access, err := jwt.NewWithClaims(jwt.SigningMethodHS512, AccessClaims{Type: "access", RegisteredClaims: registered}).SignedString([]byte(secret))
+	require.NoError(t, err)
+	_, err = ParseAccessToken(secret, access)
+	require.ErrorIs(t, err, jwt.ErrTokenSignatureInvalid)
+
+	refresh, err := jwt.NewWithClaims(jwt.SigningMethodHS512, RefreshClaims{Type: "refresh", RegisteredClaims: registered}).SignedString([]byte(secret))
+	require.NoError(t, err)
+	_, err = ParseRefreshToken(secret, refresh)
+	require.ErrorIs(t, err, jwt.ErrTokenSignatureInvalid)
 }

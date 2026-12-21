@@ -3,22 +3,6 @@
 Queued items from an autonomous review pass (2026-09-12). Each is either a design
 tradeoff or a schema/behavior change judged too sensitive to apply without review.
 
-### Restrict JWT signing methods on parse
-- **Category:** Bug (defense-in-depth)
-- **What:** `ParseAccessToken`/`ParseRefreshToken` (`internal/auth/jwt.go`) call
-  `jwt.ParseWithClaims` without `jwt.WithValidMethods([]string{"HS256"})`, so the
-  parser accepts any algorithm the token header names (HS384/HS512, or in older
-  JWT libraries "none") as long as the keyfunc's secret happens to validate it.
-  golang-jwt v5 already blocks the classic "none" bypass by default, but pinning
-  the allowed method is a one-line, zero-risk hardening that removes the
-  algorithm-confusion class entirely rather than relying on library defaults.
-- **Where:** `internal/auth/jwt.go:60-86`
-- **Why:** Deliberately not bundled into this pass's safe fixes since it touches
-  auth-critical code path; wanted a second pair of eyes even though the change
-  itself is small.
-- **Risk:** Low — additive validation, no behavior change for valid tokens.
-- **Effort:** Low
-
 ### Index verification_token / reset_token columns
 - **Category:** Refactor (performance)
 - **What:** `internal/auth/handlers.go` looks up users by
