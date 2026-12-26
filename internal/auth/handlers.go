@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -49,7 +50,9 @@ func (h *Handlers) Register(c *fiber.Ctx) error {
 		VerificationToken:          &token,
 		VerificationTokenExpiresAt: &expires,
 	}
-	if err := h.db.Create(&user).Error; err != nil {
+	if err := h.db.Create(&user).Error; errors.Is(err, gorm.ErrDuplicatedKey) {
+		return apierror.Conflict("Email already registered")
+	} else if err != nil {
 		return err
 	}
 
@@ -196,7 +199,13 @@ func (h *Handlers) ResetPassword(c *fiber.Ctx) error {
 	user.PasswordHash = hash
 	user.ResetToken = nil
 	user.ResetTokenExpiresAt = nil
-	if err := h.db.Save(&user).Error; err != nil {
+	err = h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&user).Error; err != nil {
+			return err
+		}
+		return tx.Where("user_id = ?", user.ID).Delete(&models.RefreshToken{}).Error
+	})
+	if err != nil {
 		return err
 	}
 	return apierror.Empty(c, fiber.StatusOK)
