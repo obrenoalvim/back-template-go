@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
@@ -130,4 +131,71 @@ func TestLoginWithWrongPasswordIsUnauthorized(t *testing.T) {
 	resp, body := app.do(t, http.MethodPost, "/auth/login", map[string]string{"email": email, "password": "wrong-password"}, "")
 	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	require.Equal(t, "UNAUTHORIZED", body["error"].(map[string]any)["code"])
+}
+
+func TestResetPasswordRevokesOpenSessions(t *testing.T) {
+	app, gormDB := setup(t)
+	email := fmt.Sprintf("gotest-%s@example.com", uuid.NewString())
+
+	resp, _ := app.do(t, http.MethodPost, "/auth/register", map[string]string{"email": email, "password": "password123"}, "")
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	require.NoError(t, gormDB.Model(&models.User{}).Where("email = ?", email).Update("email_verified", true).Error)
+
+	resp, login := app.do(t, http.MethodPost, "/auth/login", map[string]string{"email": email, "password": "password123"}, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, _ = app.do(t, http.MethodPost, "/auth/forgot-password", map[string]string{"email": email}, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var user models.User
+	require.NoError(t, gormDB.Where("email = ?", email).First(&user).Error)
+	require.NotNil(t, user.ResetToken)
+
+	resp, _ = app.do(t, http.MethodPost, "/auth/reset-password", map[string]string{"token": *user.ResetToken, "newPassword": "new-password123"}, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, _ = app.do(t, http.MethodPost, "/auth/refresh", map[string]string{"refreshToken": login["refreshToken"].(string)}, "")
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+	resp, _ = app.do(t, http.MethodPost, "/auth/login", map[string]string{"email": email, "password": "new-password123"}, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestRegisterRejectsDataTheDatabaseOrHashCannotHold(t *testing.T) {
+	app, _ := setup(t)
+
+	for name, body := range map[string]map[string]string{
+		"password over 72 bytes": {"email": fmt.Sprintf("gotest-%s@example.com", uuid.NewString()), "password": strings.Repeat("é", 40)},
+		"email over 255":         {"email": strings.Repeat("a", 60) + "@" + strings.Repeat("example.", 30) + "com", "password": "password123"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, parsed := app.do(t, http.MethodPost, "/auth/register", body, "")
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			require.Equal(t, "VALIDATION_ERROR", parsed["error"].(map[string]any)["code"])
+		})
+	}
+}
+
+func TestSimultaneousRegistrationsWithTheSameEmailConflict(t *testing.T) {
+	app, _ := setup(t)
+	payload := fmt.Sprintf(`{"email":"gotest-%s@example.com","password":"password123"}`, uuid.NewString())
+
+	statuses := make(chan int, 4)
+	for range cap(statuses) {
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, "/auth/register", strings.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.app.Test(req, 5000)
+			if err != nil {
+				statuses <- 0
+				return
+			}
+			statuses <- resp.StatusCode
+		}()
+	}
+
+	counts := map[int]int{}
+	for range cap(statuses) {
+		counts[<-statuses]++
+	}
+	require.Equal(t, map[int]int{http.StatusCreated: 1, http.StatusConflict: 3}, counts)
 }
