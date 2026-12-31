@@ -19,3 +19,4 @@ coverage.txt
 # IDE
 .vscode/
 .idea/
+TODO*.md
